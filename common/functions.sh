@@ -35,7 +35,15 @@ abort() {
 
 ! $IS64BIT && abort "32bit-only devices are not supported. Aborting!"
 [ "$ABI" = "x86_64" ] && abort "x86_64 devices are not supported. Aborting!"
-grep -q "id=nomount" /data/adb/modules/*/module.prop && abort "NoMount is currently unsupported. Aborting!"
+for _NMPROP in /data/adb/modules/*/module.prop; do
+  [ -f "$_NMPROP" ] || continue
+  if grep -q "^id=nomount$" "$_NMPROP"; then
+    _NMDIR="$(dirname "$_NMPROP")"
+    [ -f "$_NMDIR/disable" ] || ui_print "- NoMount detected, routing SILMARIL through its VFS"
+    break
+  fi
+done
+unset _NMPROP _NMDIR
 
 device_check() {
   local opt type
