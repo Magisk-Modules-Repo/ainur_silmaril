@@ -99,7 +99,14 @@ format_file() {
     expand -t 2 "$1" > "$1.tmp" && mv -f "$1.tmp" "$1"
 }
 nest() {
-  OFILE="$1"; FILE="${MODPATH%/}$(echo "$OFILE" | rpath -f -x "/my_product")"
+  OFILE="$1"
+  # NoMount only remaps /system/odm -> /odm, not /system/vendor or
+  # /system/system_ext. Keep those top-level instead, same as my_product.
+  if $NOMOUNT; then
+    FILE="${MODPATH%/}$(echo "$OFILE" | rpath -f -x "/my_product /vendor /system_ext")"
+  else
+    FILE="${MODPATH%/}$(echo "$OFILE" | rpath -f -x "/my_product")"
+  fi
 }
 susfs_check() {
   command -v ksu_susfs >/dev/null 2>&1 && ksu_susfs show_version 2>/dev/null | grep -qi "susfs" && return 0; { grep -q "susfs" /proc/filesystems 2>/dev/null || [ -d "/sys/kernel/susfs" ]; } && return 0; { [ -d "/data/adb/susfs4ksu" ] || [ -f "/data/adb/ksu/bin/ksu_susfs" ]; } && return 0; grep -q "susfs_" /proc/kallsyms 2>/dev/null && return 0; return 1
