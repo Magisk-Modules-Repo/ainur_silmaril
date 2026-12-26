@@ -35,7 +35,14 @@ abort() {
 
 ! $IS64BIT && abort "32bit-only devices are not supported. Aborting!"
 [ "$ABI" = "x86_64" ] && abort "x86_64 devices are not supported. Aborting!"
-grep -q "id=nomount" /data/adb/modules/*/module.prop && abort "NoMount is currently unsupported. Aborting!"
+# Nomount support by Rtizer-9
+for _NMPROP in /data/adb/modules/*/module.prop; do
+  [ -f "$_NMPROP" ] || continue
+  if grep -q "^id=nomount$" "$_NMPROP"; then
+    _NMDIR="$(dirname "$_NMPROP")"; [ -f "$_NMDIR/disable" ] || ui_print "- NoMount detected, routing SILMARIL through its VFS"; break
+  fi
+done
+unset _NMPROP _NMDIR
 
 device_check() {
   local opt type
@@ -154,25 +161,43 @@ prop_process() {
   done < "$1"
 }
 
+find_raw_block() {
+  local part="$1"; local p_name="${part#/}"; local dev="$(df "/$p_name" 2>/dev/null | tail -n1 | awk '{print $1}')"; [ -L "$dev" ] && dev="$(readlink -f "$dev")"; [ -b "$dev" ] && echo "$dev" && return 0
+  for b in "/dev/block/mapper/$p_name" "/dev/block/mapper/${p_name}_a" "/dev/block/mapper/${p_name}_b"; do
+    [ -b "$b" ] && echo "$b" && return 0
+  done
+  local slot="$(getprop ro.boot.slot_suffix 2>/dev/null)"
+  for b in "/dev/block/by-name/$p_name" "/dev/block/by-name/${p_name}${slot}"; do
+    [ -b "$b" ] && readlink -f "$b" && return 0
+  done
+  return 1
+}
+
 mount_mirrors() {
-  $KSU && mount -o rw,remount "$MAGISKTMP"
-  mkdir -p "$ORIGDIR"/system
-  if $SYSTEM_ROOT; then
-    mkdir -p "$ORIGDIR"/system_root
-    mount -o ro / "$ORIGDIR"/system_root
-    mount -o bind "$ORIGDIR"/system_root/system "$ORIGDIR"/system
+  $KSU && mount -o rw,remount "$MAGISKTMP" 2>/dev/null; mkdir -p "$ORIGDIR"/system; local sys_dev="$(find_raw_block system)"
+  if [ -n "$sys_dev" ] && mount -o ro "$sys_dev" "$ORIGDIR"/system 2>/dev/null; then
+    :
   else
-    mount -o ro /system "$ORIGDIR"/system
+    if $SYSTEM_ROOT; then
+      mkdir -p "$ORIGDIR"/system_root; mount -o ro / "$ORIGDIR"/system_root 2>/dev/null; mount -o bind "$ORIGDIR"/system_root/system "$ORIGDIR"/system 2>/dev/null
+    else
+      mount -o ro /system "$ORIGDIR"/system 2>/dev/null
+    fi
   fi
   for i in /vendor $PARTITIONS; do
-    [ ! -d "$i" ] || [ -d "$ORIGDIR""$i" ] && continue
-    mkdir -p "$ORIGDIR""$i"
-    mount -o ro "$i" "$ORIGDIR""$i"
+    [ -d "$i" ] || continue; [ -d "$ORIGDIR$i" ] && continue; mkdir -p "$ORIGDIR$i"; local part_dev="$(find_raw_block "$i")"
+    if [ -n "$part_dev" ] && mount -o ro "$part_dev" "$ORIGDIR$i" 2>/dev/null; then
+      continue
+    fi
+    mount -o ro "$i" "$ORIGDIR$i" 2>/dev/null
   done
 }
 
 spath() {
-  local p="/${1#$MODPATH/}"; [ -e "$p" ] && { realpath "$p"; return; }; case "$p" in /system/vendor/*|/system/odm/*|/system/system_ext/*|/system/my_product/*) p="${p#/system}"; [ -e "$p" ] && realpath -m "$p" ;; esac
+  local p="${1#$MODPATH}"; p="${p#/root}"; p="/${p#/}"; [ -e "$p" ] && { realpath "$p" 2>/dev/null || printf '%s\n' "$p"; return 0; }
+  case "$p" in
+    /system/vendor|/system/vendor/*|/system/odm|/system/odm/*|/system/product|/system/product/*|/system/system_ext|/system/system_ext/*|/system/my_product|/system/my_product/*) p="${p#/system}"; [ -e "$p" ] && { realpath "$p" 2>/dev/null || printf '%s\n' "$p"; } ;;
+  esac
 }
 
 # Credits
@@ -292,13 +317,13 @@ for base in system vendor system_ext product odm my_product; do
   find "$src_part" -type d 2>/dev/null | while read -r dir; do
     [ -d "$MODPATH/root" ] && i="/${dir#$MODPATH/root/}" || i="/${dir#$MODPATH/}"; uid=0; gid=0; perm=755; con=""; sysdir="$(spath "$dir")"; [ -n "$sysdir" ] && [ -d "$sysdir" ] && { uid=$(stat -c "%u" "$sysdir" 2>/dev/null || echo 0); gid=$(stat -c "%g" "$sysdir" 2>/dev/null || echo 0); perm=$(stat -c "%a" "$sysdir" 2>/dev/null || echo 755); con=$(ls -Zd "$sysdir" 2>/dev/null | awk '{print $1}'); } 
     if [ -z "$con" ] || [ "$con" = "?" ]; then
-      case "$dir" in *bin*)                              con="u:object_r:system_file:s0" ; gid=0; uid=0 ;; *vendor/etc*|*odm/etc*)             con="u:object_r:vendor_configs_file:s0" ;; *vendor*|*odm*)                     con="u:object_r:vendor_file:s0" ;; *system_ext*|*system*|*my_product*) con="u:object_r:system_file:s0" ;; *)                                  con="u:object_r:system_file:s0" ;; esac
+      case "$dir" in *bin*) con="u:object_r:system_file:s0" ; gid=0; uid=0 ;; *vendor/etc*|*odm/etc*) con="u:object_r:vendor_configs_file:s0" ;; *vendor*|*odm*) con="u:object_r:vendor_file:s0" ;; *system_ext*|*system*|*my_product*) con="u:object_r:system_file:s0" ;; *) con="u:object_r:system_file:s0" ;; esac
     fi
     chmod "$perm" "$dir" 2>/dev/null; chown "$uid:$gid" "$dir" 2>/dev/null; chcon "$con" "$dir" 2>/dev/null
     find "$dir" -maxdepth 1 -type f ! -name "*.stock" 2>/dev/null | while read -r file; do
-      case "$file" in *bin*) uid=0; gid=0; perm=755; con="" ;; *)     uid=0; gid=0; perm=644; con="" ;; esac; sysfile="$(spath "$file")"; [ -n "$sysfile" ] && [ -f "$sysfile" ] && { uid=$(stat -c "%u" "$sysfile" 2>/dev/null || echo 0); gid=$(stat -c "%g" "$sysfile" 2>/dev/null || echo 0); perm=$(stat -c "%a" "$sysfile" 2>/dev/null || echo 755); con=$(ls -Z "$sysfile" 2>/dev/null | awk '{print $1}'); }    
+      case "$file" in *bin*) uid=0; gid=0; perm=755; con="" ;; *) uid=0; gid=0; perm=644; con="" ;; esac; sysfile="$(spath "$file")"; [ -n "$sysfile" ] && [ -f "$sysfile" ] && { uid=$(stat -c "%u" "$sysfile" 2>/dev/null || echo 0); gid=$(stat -c "%g" "$sysfile" 2>/dev/null || echo 0); perm=$(stat -c "%a" "$sysfile" 2>/dev/null || echo "$perm"); con=$(ls -Z "$sysfile" 2>/dev/null | awk '{print $1}'); }    
       if [ -z "$con" ] || [ "$con" = "?" ]; then
-        case "$file" in *vendor/bin*)                       con="u:object_r:vendor_file:s0" ;; *vendor/etc*|*odm/etc*)             con="u:object_r:vendor_configs_file:s0" ;; *vendor*|*odm*)                     con="u:object_r:vendor_file:s0" ;; *system_ext*|*system*|*my_product*) con="u:object_r:system_file:s0" ;; *)                                  con="u:object_r:system_file:s0" ;; esac
+        case "$file" in *bin/audioserver) con="u:object_r:audioserver_exec:s0" ;; *bin/tinymix) con="u:object_r:ftm_tinymix_exec:s0" ;; *vendor/bin*) con="u:object_r:vendor_file:s0" ;; *vendor/etc*|*odm/etc*) con="u:object_r:vendor_configs_file:s0" ;; *vendor*|*odm*) con="u:object_r:vendor_file:s0" ;; *system_ext*|*system*|*my_product*) con="u:object_r:system_file:s0" ;; *) con="u:object_r:system_file:s0" ;; esac
       fi
       chmod "$perm" "$file" 2>/dev/null; chown "$uid:$gid" "$file" 2>/dev/null; chcon "$con" "$file" 2>/dev/null
     done

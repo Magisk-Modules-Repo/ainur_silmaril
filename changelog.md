@@ -1,5 +1,21 @@
 # Changelog
 
+## [20.64] - `2026-12-26`
+- Various installer improvements & fixes
+- Added initial NoMount support
+- AINULINDALE V2.1
+  - Harmonic Saturation & Integrated DC Servo: Added NEON-vectorized asymmetrical triode saturation followed by a per-channel DC blocker
+  - Proper multichannel processing
+  - Added Zero-Allocation RT Buffer & Stream-Boundary Isolation: Caller-owned 4096-sample stack scratch buffer with rate-limited >100 ms inactivity and channel-change state resets
+  - Primitives fixes
+    - Universal output-stage integration, NEON vector math + direct byte packing for `p24` output, and NEON `vld3_u8` unpacking for `p24` input
+    - Added backward copy loops so 2/3-byte to 4-byte expansion does not overwrite unread input
+  - Fixed Kaiser generation phase loop to include the guard phase and corrected integer scaling
+  - Limiter Latency & Peak Estimation: Replaced the 2-sample delayed lookahead and mis-indexed SIMD taps with a zero-latency peak-aware soft limiter using causal 4-tap inter-sample peak estimation
+  - Proper mono detection and processing
+    - Dedicated channel-0 DC state and single-channel causal 4-tap limiting for mono
+    - Routed mono streams on primitives level exclusively to channel 0 for TPDF dither and noise shaping
+
 ## [20.13] - `2026-07-21`
 - Bootloop fix (hopefully)
 - Added more debug flags in UO
